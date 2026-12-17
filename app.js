@@ -1,10 +1,41 @@
 (() => {
   const STORAGE_KEY = "conversor.v1";
 
+  const PROVIDER_NAMES = {
+    "banco-santander": "Banco Santander",
+    "banco-nacion": "Banco Nación",
+    "banco-galicia": "Banco Galicia",
+    "banco-macro": "Banco Macro",
+    "banco-ciudad": "Banco Ciudad",
+    "banco-patagonia": "Banco Patagonia",
+    "banco-credicoop": "Banco Credicoop",
+    "banco-supervielle": "Banco Supervielle",
+    "banco-icbc": "ICBC",
+    "banco-hipotecario": "Banco Hipotecario",
+    prex: "Prex",
+    fiwind: "Fiwind",
+    astropay: "Astropay",
+    decrypto: "Decrypto",
+    global66: "Global66",
+    lemon: "Lemon",
+    satoshitango: "Satoshi Tango",
+    cocos: "Pix Cocos",
+    brubank: "Brubank",
+    binance: "Binance",
+    wallbit: "Wallbit",
+    arq: "ARQ",
+    takenos: "Takenos",
+  };
+
   let state = load();
   let view = "convert";
   let sourceCode = "BRL";
   let sourceAmount = null;
+  let quoteRows = [];
+  let quoteNote = "";
+  let quotesReady = false;
+  let quoteListOpen = false;
+  let quoteGeneration = 0;
 
   const ratesEl = document.getElementById("rates");
   const navBtn = document.getElementById("nav-btn");
@@ -45,11 +76,18 @@
     if (event.target.dataset.action === "visible") toggleVisible(event.target);
   });
 
+  main.addEventListener("toggle", (event) => {
+    if (event.target.id === "quote-details") quoteListOpen = event.target.open;
+  });
+
   main.addEventListener("click", (event) => {
     const button = event.target.closest("button");
     if (!button) return;
     if (button.id === "add-btn") addCurrency();
     if (button.dataset.action === "delete") confirmDelete(button);
+    if (button.dataset.action === "brl-mode") setBrlMode(button.dataset.mode);
+    if (button.dataset.action === "pick-quote") pickQuote(button.dataset.provider, button.dataset.side);
+    if (button.id === "quote-refresh") loadQuotes();
   });
 
   main.addEventListener("keydown", (event) => {
@@ -70,6 +108,8 @@
     if (view === "manage") {
       navBtn.textContent = "Volver";
       main.innerHTML = manageHTML();
+      const real = find("BRL");
+      if (real && real.rateMode === "list" && !quotesReady) loadQuotes();
       return;
     }
     navBtn.textContent = "Monedas";
@@ -92,14 +132,9 @@
 
   function manageHTML() {
     const cards = state.currencies
+      .filter((currency) => !currency.locked)
       .map((currency) => {
-        if (currency.locked) {
-          return `<article class="card">
-            <div class="meta"><span class="code">USD</span><span class="name">${esc(currency.name)}</span></div>
-            <label class="field"><span>Unidades por 1 dólar</span><input class="rate" value="1" disabled></label>
-            <p class="locked-note">El dólar es la referencia y siempre vale 1.</p>
-          </article>`;
-        }
+        if (currency.code === "BRL") return brlCard(currency);
         const rate = currency.ratePerUsd > 0 ? formatRateEditable(currency.ratePerUsd) : "";
         return `<article class="card">
           <div class="meta"><span class="code">${esc(currency.code)}</span><span class="name">${esc(currency.name)}</span></div>
@@ -197,17 +232,18 @@
   function onRateInput(input) {
     restrictNumericInput(input);
     const currency = find(input.dataset.code);
-    if (!currency || currency.locked) return;
+    if (!currency || currency.locked || currency.rateMode === "list") return;
     const parsed = parseAmount(input.value);
     if (!(parsed.value > 0)) return;
     currency.ratePerUsd = parsed.value;
+    currency.quoteSource = null;
     save();
     ratesEl.textContent = ratesLine();
   }
 
   function finishRateInput(input) {
     const currency = find(input.dataset.code);
-    if (!currency || currency.locked) return;
+    if (!currency || currency.locked || currency.rateMode === "list") return;
     const parsed = parseAmount(input.value);
     if (parsed.value > 0) {
       currency.ratePerUsd = parsed.value;
@@ -326,6 +362,211 @@
     return map;
   }
 
+  function brlCard(currency) {
+    const manual = currency.rateMode !== "list";
+    const rate = currency.ratePerUsd > 0 ? formatRateEditable(currency.ratePerUsd) : "";
+    const source = currency.quoteSource;
+    const sourceLine =
+      source && currency.ratePerUsd > 0
+        ? `<p class="source-line">${esc(source.name)} · 1 USD = R$ ${esc(formatEditable(currency.ratePerUsd))} · vía ComparaPix</p>`
+        : "";
+    const summary = source ? "Cambiar app" : "Elegir app";
+    const list = manual
+      ? ""
+      : `<p id="quote-status" class="notice"${quoteStatusText() ? "" : " hidden"}>${esc(quoteStatusText())}</p>
+        <details class="quote-details" id="quote-details"${quoteListOpen ? " open" : ""}>
+          <summary>${summary}</summary>
+          <ul class="quote-list">${quoteListHTML()}</ul>
+          <button type="button" class="quote-refresh" id="quote-refresh">Actualizar</button>
+        </details>`;
+    return `<article class="card">
+      <div class="meta"><span class="code">BRL</span><span class="name">${esc(currency.name)}</span></div>
+      <div class="mode" role="group" aria-label="Origen de la cotización del real">
+        <button type="button" class="mode-btn${manual ? " is-on" : ""}" data-action="brl-mode" data-mode="manual" aria-pressed="${manual}">Personalizado</button>
+        <button type="button" class="mode-btn${manual ? "" : " is-on"}" data-action="brl-mode" data-mode="list" aria-pressed="${!manual}">Lista apps</button>
+      </div>
+      ${
+        manual
+          ? `<label class="field"><span>Unidades por 1 dólar</span>
+            <input class="rate" data-code="BRL" inputmode="decimal" autocomplete="off" autocorrect="off" spellcheck="false" value="${esc(rate)}">
+          </label>`
+          : `${sourceLine}${list}`
+      }
+      <div class="row-actions">
+        <label class="check"><input type="checkbox" data-action="visible" data-code="BRL" ${currency.visible ? "checked" : ""}> Mostrar en el conversor</label>
+        <button type="button" class="delete" data-action="delete" data-code="BRL">Borrar</button>
+      </div>
+    </article>`;
+  }
+
+  function quoteStatusText() {
+    if (quoteNote) return quoteNote;
+    if (!quotesReady) return "Cargando cotizaciones…";
+    if (!quoteRows.length) return "No hay cotizaciones en dólares.";
+    return "";
+  }
+
+  function quoteListHTML() {
+    const source = find("BRL")?.quoteSource;
+    return quoteRows
+      .map((row) => {
+        const buyOn = source && source.provider === row.id && source.side === "buy";
+        const sellOn = source && source.provider === row.id && source.side === "sell";
+        const sellLabel = row.sellReais > 0 ? `R$ ${formatEditable(row.sellReais)}` : "";
+        const sell =
+          row.sellReais > 0
+            ? `<button type="button" class="quote-pick${sellOn ? " is-on" : ""}" data-action="pick-quote" data-provider="${esc(row.id)}" data-side="sell" aria-label="1 USD = ${esc(sellLabel)}">${esc(sellLabel)}</button>`
+            : `<span class="quote-empty"></span>`;
+        const logo = row.logo
+          ? `<img class="quote-logo" src="${esc(row.logo)}" alt="" width="28" height="28" onerror="this.remove()">`
+          : "";
+        const buyLabel = `R$ ${formatEditable(row.buyReais)}`;
+        return `<li class="quote-row">
+          <span class="quote-brand">${logo}<span class="quote-name">${esc(row.name)}</span></span>
+          <span class="quote-values">
+            <button type="button" class="quote-pick${buyOn ? " is-on" : ""}" data-action="pick-quote" data-provider="${esc(row.id)}" data-side="buy" aria-label="1 USD = ${esc(buyLabel)}">${esc(buyLabel)}</button>
+            ${sell}
+          </span>
+        </li>`;
+      })
+      .join("");
+  }
+
+  function setBrlMode(mode) {
+    const real = find("BRL");
+    if (!real) return;
+    if (mode === "manual") {
+      quoteGeneration += 1;
+      real.rateMode = "manual";
+      real.quoteSource = null;
+      save();
+      render();
+      return;
+    }
+    if (real.rateMode === "list") return;
+    real.rateMode = "list";
+    save();
+    quotesReady = false;
+    quoteNote = "";
+    render();
+  }
+
+  function pickQuote(provider, side) {
+    const real = find("BRL");
+    const row = quoteRows.find((item) => item.id === provider);
+    if (!real || !row || (side !== "buy" && side !== "sell")) return;
+    const value = side === "sell" ? row.sellReais : row.buyReais;
+    if (!(value > 0)) return;
+    real.rateMode = "list";
+    real.ratePerUsd = value;
+    real.quoteSource = { provider, side, name: row.name };
+    quoteNote = "";
+    quoteListOpen = false;
+    save();
+    quotesReady = true;
+    render();
+  }
+
+  async function loadQuotes() {
+    const generation = ++quoteGeneration;
+    const real = find("BRL");
+    if (!real || real.rateMode !== "list") return;
+    const status = document.getElementById("quote-status");
+    if (status) {
+      status.hidden = false;
+      status.textContent = "Cargando cotizaciones…";
+    }
+    try {
+      const data = await fetchQuotePayload();
+      if (generation !== quoteGeneration || find("BRL")?.rateMode !== "list") return;
+      quoteRows = parseDollarRows(data);
+      quoteNote = syncSelectedQuote();
+      quotesReady = true;
+      render();
+    } catch (error) {
+      if (generation !== quoteGeneration || find("BRL")?.rateMode !== "list") return;
+      quoteNote = "Sin conexión. Sigue la última cotización guardada.";
+      quotesReady = true;
+      render();
+    }
+  }
+
+  function syncSelectedQuote() {
+    const real = find("BRL");
+    if (!real?.quoteSource) return "";
+    const row = quoteRows.find((item) => item.id === real.quoteSource.provider);
+    const value = row ? (real.quoteSource.side === "sell" ? row.sellReais : row.buyReais) : null;
+    if (value > 0) {
+      real.ratePerUsd = value;
+      real.quoteSource = { provider: row.id, side: real.quoteSource.side, name: row.name };
+      save();
+      return "";
+    }
+    const label = real.quoteSource.name || providerName(real.quoteSource.provider);
+    const saved = real.ratePerUsd > 0 ? formatEditable(real.ratePerUsd) : "";
+    return `${label} ya no está en la lista. Sigue la última cotización: 1 USD = R$ ${saved}.`;
+  }
+
+  async function fetchQuotePayload() {
+    const urls = ["https://api.comparapix.ar/quotes", "./api/quotes"];
+    let lastError = new Error("sin conexión");
+    for (const url of urls) {
+      try {
+        const response = await fetch(url, { cache: "no-store" });
+        if (!response.ok) throw new Error(String(response.status));
+        const data = await response.json();
+        if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("datos");
+        return data;
+      } catch (error) {
+        lastError = error;
+      }
+    }
+    throw lastError;
+  }
+
+  function parseDollarRows(data) {
+    const rows = [];
+    for (const [id, entry] of Object.entries(data)) {
+      if (!entry || !Array.isArray(entry.quotes)) continue;
+      const usd = entry.quotes.find((quote) => quote && quote.symbol === "BRLUSD" && quote.buy > 0);
+      const usdt = entry.quotes.find((quote) => quote && quote.symbol === "BRLUSDT" && quote.buy > 0);
+      const quote = usd || usdt;
+      if (!quote) continue;
+      const buyReais = roundTo(1 / quote.buy, 2);
+      if (!(buyReais > 0)) continue;
+      const sellReais = quote.sell > 0 ? roundTo(1 / quote.sell, 2) : null;
+      rows.push({
+        id,
+        name: providerName(id),
+        logo: logoUrl(entry.logo),
+        buyReais,
+        sellReais: sellReais > 0 ? sellReais : null,
+      });
+    }
+    rows.sort((a, b) => b.buyReais - a.buyReais || a.name.localeCompare(b.name, "es"));
+    return rows;
+  }
+
+  function logoUrl(value) {
+    if (typeof value !== "string") return "";
+    try {
+      const url = new URL(value);
+      if (url.protocol !== "https:" && url.protocol !== "http:") return "";
+      return url.href;
+    } catch (error) {
+      return "";
+    }
+  }
+
+  function providerName(id) {
+    if (PROVIDER_NAMES[id]) return PROVIDER_NAMES[id];
+    return String(id)
+      .split("-")
+      .filter(Boolean)
+      .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+      .join(" ");
+  }
+
   function ratesLine() {
     const parts = state.currencies
       .filter((currency) => currency.visible && currency.code !== "USD" && currency.ratePerUsd > 0)
@@ -437,13 +678,15 @@
       const locked = code === "USD";
       const rate = Number(item.ratePerUsd);
       const name = typeof item.name === "string" ? item.name.trim().slice(0, 40) : "";
-      currencies.push({
+      const currency = {
         code,
         name: name || (locked ? "Dólar" : code),
         ratePerUsd: locked ? 1 : Number.isFinite(rate) && rate > 0 ? rate : null,
         visible: locked ? true : item.visible !== false,
         ...(locked ? { locked: true } : {}),
-      });
+      };
+      if (code === "BRL") applyBrlSource(currency, item);
+      currencies.push(currency);
     }
     if (!seen.has("USD")) {
       currencies.splice(Math.min(1, currencies.length), 0, {
@@ -455,6 +698,17 @@
       });
     }
     return currencies;
+  }
+
+  function applyBrlSource(currency, item) {
+    const source = item.quoteSource;
+    const provider = source && typeof source.provider === "string" ? source.provider.trim().slice(0, 40) : "";
+    const side = source && (source.side === "buy" || source.side === "sell") ? source.side : "";
+    if (item.rateMode === "list" || (provider && side)) currency.rateMode = "list";
+    if (currency.rateMode === "list" && provider && side) {
+      const name = typeof source.name === "string" ? source.name.trim().slice(0, 60) : "";
+      currency.quoteSource = { provider, side, name: name || providerName(provider) };
+    }
   }
 
   function save() {

@@ -1,0 +1,5 @@
+[[redirects]]
+  from = "/api/quotes"
+  to = "https://api.comparapix.ar/quotes"
+  status = 200
+  force = true

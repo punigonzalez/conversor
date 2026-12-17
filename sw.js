@@ -1,4 +1,4 @@
-const CACHE = "conversor-v3";
+const CACHE = "conversor-v7";
 const ASSETS = [
   "./",
   "./index.html",
@@ -35,6 +35,10 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname === "/api/quotes") {
+    event.respondWith(fetch(request));
+    return;
+  }
 
   if (request.mode === "navigate") {
     event.respondWith(staleWhileRevalidate(request, "./index.html"));
